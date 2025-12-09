@@ -1,0 +1,12 @@
+{
+    "C_Cpp.default.configurationProvider": "platformio",
+    "C_Cpp.default.includePath": [
+        "${workspaceFolder:HestiaSDK_Virgo}/**",
+        "${workspaceFolder:HestiaSDK}/src"
+    ],
+    "C_Cpp.default.browse.path": [
+        "${workspaceFolder:HestiaSDK_Virgo}",
+        "${workspaceFolder:HestiaSDK}/src"
+    ],
+    "C_Cpp.errorSquiggles": "disabled"
+}

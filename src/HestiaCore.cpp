@@ -11,6 +11,9 @@ namespace {
 
 namespace HestiaCore {
 
+    static bool timerFlushSet = false;
+
+
     /*****************************************************************************************
      *  Function : loadBridgeConfig
      *  ---------------------------------
@@ -46,9 +49,19 @@ namespace HestiaCore {
     // =====================================================================================
     //  Communication State and Watchdog Tracking
     // =====================================================================================
-    bool comm_state_ok     = false;   // Wi-Fi + MQTT operational
-    bool comm_state_okmem  = false;   // Used for one-shot transition detection
+    bool comm_state_ok     = false;   // Full pipeline operational (Wi-Fi + MQTT + HA + HAInit)
+    bool comm_state_okmem  = false;   // Legacy flag (kept for compatibility if needed)
     bool wdtInitialized    = false;   // Watchdog initialization state
+
+    // -------------------------------------------------------------------------
+    //  HA-layer state
+    // -------------------------------------------------------------------------
+    static bool     ha_online           = false;  // HA_online bridge current value
+    static bool     ha_init_done        = false;  // Set via setHAInitDone() from main
+    static uint8_t  haEpoch             = 0;      // Counts HA ONLINE sessions (OFF→ON)
+    static uint8_t  newSeqCommEpochMem  = 0;      // Last HA epoch for which newSeqComm() a été consommé
+    static uint8_t  haInitDoneAtEpoch   = 0;      // Last HA epoch pour lequel la finalisation a été appliquée
+
 
 
     // =====================================================================================
@@ -93,6 +106,14 @@ namespace HestiaCore {
         return true;
     }
 
+    // =====================================================================================
+    //  HAInitDone setter — called from main after HAInit()
+    // =====================================================================================
+    void setHAInitDone(bool v) {
+        ha_init_done = v;
+    }
+
+
 
     /*****************************************************************************************
      *  RegisterEntitiesIotBridge()
@@ -134,265 +155,258 @@ namespace HestiaCore {
         Serial.println(F("=== [BridgeRegistry] Initialization completed ==="));
     }
 
-// =====================================================================================
-//  CoreComm() — Complete communication state machine
-// -------------------------------------------------------------------------------------
-//  Implements the full non-blocking connectivity pipeline:
-//
-//    1) Wi-Fi Guard
-//         • Try reconnecting without blocking
-//         • Detect new Wi-Fi epochs
-//
-//    2) Wi-Fi Milestones
-//         • Print Wi-Fi diagnostics
-//         • (Optional) mDNS registration
-//
-//    3) MQTT Guard
-//         • Auto-connect to broker
-//         • Detect new MQTT epochs
-//
-//    4) MQTT Discovery
-//         • Publish Home Assistant discovery payloads once per session
-//
-//    5) MQTT Subscription
-//         • Subscribe to all HA_CONTROL and HA_BUTTON input topics
-//
-//    6) Retained-message Flush
-//         • Avoid old retained messages interfering with the device
-//         • Window duration: mqtt_flush_window (ms)
-//
-//    7) Online/Loss Handling
-//         • Reset communication state
-//         • Feed watchdog continuously
-//
-//  CoreComm() must be called from loop() at high frequency.
-// =====================================================================================
-enum class CoreLayerState {
-    WIFI_GUARD,
-    MQTT_GUARD,
-    ONLINE
-};
+    // =====================================================================================
+    //  CoreComm() — Complete communication state machine
+    // -------------------------------------------------------------------------------------
+    //  Implements the full non-blocking connectivity pipeline:
+    //
+    //    1) Wi-Fi Guard
+    //         • Try reconnecting without blocking
+    //         • Detect new Wi-Fi epochs
+    //
+    //    2) Wi-Fi Milestones
+    //         • Print Wi-Fi diagnostics
+    //         • (Optional) mDNS registration
+    //
+    //    3) MQTT Guard
+    //         • Auto-connect to broker
+    //         • Detect new MQTT epochs
+    //
+    //    4) MQTT Discovery
+    //         • Publish Home Assistant discovery payloads once per session
+    //
+    //    5) MQTT Subscription
+    //         • Subscribe to all HA_CONTROL and HA_BUTTON input topics
+    //
+    //    6) Retained-message Flush
+    //         • Avoid old retained messages interfering with the device
+    //         • Window duration: mqtt_flush_window (ms)
+    //
+    //    7) Online/Loss Handling
+    //         • Reset communication state
+    //         • Feed watchdog continuously
+    //
+    //  CoreComm() must be called from loop() at high frequency.
+    // =====================================================================================
+    enum class CoreLayerState {
+        WIFI_GUARD,
+        MQTT_GUARD,
+        ONLINE
+    };
 
-void CoreComm() {
-    static bool wifiOK = false, mqttOK = false;
-    static uint8_t wifiEpoch = 0, mqttEpoch = 0;
+    void CoreComm() {
+        static bool wifiOK = false, mqttOK = false;
+        static uint8_t wifiEpoch = 0, mqttEpoch = 0;
 
-    static uint8_t wifiInfoDoneAt = 0;
-    static uint8_t mdnsDoneAt = 0;
-    static uint8_t mqttDiscoveryDoneAt = 0;
-    static uint8_t mqttSubsribeDoneAt = 0;
-    static uint8_t mqttFlushDoneAt = 0;
+        static uint8_t wifiInfoDoneAt = 0;
+        static uint8_t mdnsDoneAt = 0;
+        static uint8_t mqttDiscoveryDoneAt = 0;
+        static uint8_t mqttSubsribeDoneAt = 0;
+        static uint8_t mqttFlushDoneAt = 0;
 
-    static bool timerFlushSet = false;
-    static unsigned long mqttFlushStart = 0;
+        static unsigned long mqttFlushStart = 0;
 
-    // -------------------------------------------------------------------------
-    // 1) Wi-Fi Guard: non-blocking reconnection attempts
-    // -------------------------------------------------------------------------
-    bool prevWifi = wifiOK;
-    wifiOK = HestiaNet::tryWiFiConnectNonBlocking();
+        // -------------------------------------------------------------------------
+        // 1) Wi-Fi Guard: non-blocking reconnection attempts
+        // -------------------------------------------------------------------------
+        bool prevWifi = wifiOK;
+        wifiOK = HestiaNet::tryWiFiConnectNonBlocking();
 
-    if (wifiOK && !prevWifi) {
-        wifiEpoch++;
-        Serial.printf("[HestiaCore::CoreComm] 🌐 New Wi-Fi session #%u\n", wifiEpoch);
-        Serial.flush();
-    }
-
-    // -------------------------------------------------------------------------
-    // 2) Wi-Fi Milestones (Info + optional mDNS)
-    // -------------------------------------------------------------------------
-    bool wifiReady = false;
-    if (wifiOK) {
-
-        // Wi-Fi diagnostics
-        if (wifiInfoDoneAt != wifiEpoch) {
-            HestiaNet::doWiFiInfo();
-            wifiInfoDoneAt = wifiEpoch;
-        }
-
-        // mDNS (disabled)
-        /*
-        else if (mdnsDoneAt != wifiEpoch) {
-            HestiaNet::registerMDNS();
-            mdnsDoneAt = wifiEpoch;
-        }
-        */
-
-        else {
-            wifiReady = true;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 3) MQTT Guard: only attempted once Wi-Fi is ready
-    // -------------------------------------------------------------------------
-    if (wifiReady) {
-        bool prevMQTT = mqttOK;
-        mqttOK = HestiaNet::tryMQTTConnectNonBlocking();
-
-        if (mqttOK && !prevMQTT) {
-            mqttEpoch++;
-            Serial.printf("[HestiaCore::CoreComm | MQTT] 🔗 New MQTT session #%u\n", mqttEpoch);
+        if (wifiOK && !prevWifi) {
+            wifiEpoch++;
+            Serial.printf("[HestiaCore::CoreComm] 🌐 New Wi-Fi session #%u\n", wifiEpoch);
             Serial.flush();
         }
 
-        // ---------------------------------------------------------------------
-        // 4) Home Assistant discovery (once per MQTT epoch)
-        // ---------------------------------------------------------------------
-        if (mqttOK && mqttDiscoveryDoneAt != mqttEpoch) {
-            HestiaNet::MQTTDiscovery();
-            mqttDiscoveryDoneAt = mqttEpoch;
+        // -------------------------------------------------------------------------
+        // 2) Wi-Fi Milestones (Info + optional mDNS)
+        // -------------------------------------------------------------------------
+        bool wifiReady = false;
+        if (wifiOK) {
+
+            // Wi-Fi diagnostics
+            if (wifiInfoDoneAt != wifiEpoch) {
+                HestiaNet::doWiFiInfo();
+                wifiInfoDoneAt = wifiEpoch;
+            }
+
+            // mDNS (disabled)
+            /*
+            else if (mdnsDoneAt != wifiEpoch) {
+                HestiaNet::registerMDNS();
+                mdnsDoneAt = wifiEpoch;
+            }
+            */
+
+            else {
+                wifiReady = true;
+            }
         }
 
-        // ---------------------------------------------------------------------
-        // 5) MQTT Subscriptions (command topics)
-        // ---------------------------------------------------------------------
-        if (mqttOK && mqttSubsribeDoneAt != mqttEpoch) {
-            Serial.println(F("=== [HestiaCore::CoreComm | MQTT Subscribe] Subscribing topics ==="));
+        // -------------------------------------------------------------------------
+        // 3) MQTT Guard: only attempted once Wi-Fi is ready
+        // -------------------------------------------------------------------------
+        if (wifiReady) {
+            bool prevMQTT = mqttOK;
+            mqttOK = HestiaNet::tryMQTTConnectNonBlocking();
 
-            for (auto &bridge : BridgeRegistry) {
+            if (mqttOK && !prevMQTT) {
+                mqttEpoch++;
+                Serial.printf("[HestiaCore::CoreComm | MQTT] 🔗 New MQTT session #%u\n", mqttEpoch);
+                Serial.flush();
+            }
 
-                // Skip read-only entities
-                if (bridge->type() != TypeHA::HA_INDICATOR) {
+            // ---------------------------------------------------------------------
+            // 4) Home Assistant discovery (once per MQTT epoch)
+            // ---------------------------------------------------------------------
+            if (mqttOK && mqttDiscoveryDoneAt != mqttEpoch) {
+                HestiaNet::MQTTDiscovery();
+                mqttDiscoveryDoneAt = mqttEpoch;
+            }
+
+            // ---------------------------------------------------------------------
+            // 5) MQTT Subscriptions (command topics)
+            // ---------------------------------------------------------------------
+            if (mqttOK && mqttSubsribeDoneAt != mqttEpoch) {
+                Serial.println(F("=== [HestiaCore::CoreComm | MQTT Subscribe] Subscribing topics ==="));
+
+                HestiaNet::startMessageReceived();
+
+                // Retained-message Flush (start safety window)
+                mqttFlushStart = millis();
+                Serial.println(F("[HestiaCore::CoreComm | MQTT] 🔭 Starting retained message flush..."));
+                timerFlushSet = true;
+
+                for (auto &bridge : BridgeRegistry) {
 
                     String topic = bridge->topicFrom();
                     if (topic.length() > 0) {
                         bool ok = client.subscribe(topic.c_str());
                         Serial.printf("  ↳ %s : %s\n", topic.c_str(), ok ? "subscribed" : "failed");
-                    }
+                    }                  
+                }
+                Serial.println(F("=== [HestiaCore::CoreComm | MQTT Subscribe] Completed ===\n"));
+                mqttSubsribeDoneAt = mqttEpoch;
+            }
+
+            // ---------------------------------------------------------------------
+            // 6) Retained-message Flush (close safety window)
+            // ---------------------------------------------------------------------
+            if (mqttOK && mqttSubsribeDoneAt == mqttEpoch && mqttFlushDoneAt != mqttEpoch) {
+
+                // End retained flush
+                if (millis() - mqttFlushStart > HestiaConfig::getParamObj("mqtt_flush_window")->readInt()) {
+
+                    Serial.println(F("[HestiaCore::CoreComm | MQTT] ✅ Flush complete — active mode enabled."));
+                    mqttFlushDoneAt = mqttEpoch;
+                    timerFlushSet = false;
+
+                    // Fully online
+                    comm_state_ok = true;
                 }
             }
-
-            Serial.println(F("=== [HestiaCore::CoreComm | MQTT Subscribe] Completed ===\n"));
-            mqttSubsribeDoneAt = mqttEpoch;
         }
 
-        // ---------------------------------------------------------------------
-        // 6) Retained-message Flush (safety window)
-        // ---------------------------------------------------------------------
-        if (mqttOK && mqttSubsribeDoneAt == mqttEpoch && mqttFlushDoneAt != mqttEpoch) {
+        // -------------------------------------------------------------------------
+        // 7) ONLINE / LOSS handling
+        // -------------------------------------------------------------------------
+        if (!wifiOK || !mqttOK) {
+            comm_state_ok = false;
+            comm_state_okmem = false;
+        }
 
-            // Start retained flush
-            if (!timerFlushSet) {
-                mqttFlushStart = millis();
-                Serial.println(F("[HestiaCore::CoreComm | MQTT] 🔭 Starting retained message flush..."));
-                HestiaNet::startMessageFlush(true);
-                timerFlushSet = true;
+        if (comm_state_ok) {
+            client.loop();
+        }
+
+        HardwareInit::watchdogKick();
+    }
+
+
+    // =====================================================================================
+    //  Communication State Helpers
+    // =====================================================================================
+    bool commOK() {
+        return comm_state_ok;
+    }
+
+    /**
+     * @brief Detect the first online transition after Wi-Fi + MQTT stabilizes.
+     *
+     * Returns true once per full communication session (epoch).
+     */
+    bool newSeqComm() {
+        if (comm_state_ok > comm_state_okmem) {
+            comm_state_okmem = true;
+            return true;
+        }
+        return false;
+    }
+
+
+    // =====================================================================================
+    //  Entity Lookup Helpers
+    // =====================================================================================
+    HAIoTBridge* get(const String& name) {
+        for (auto* b : BridgeRegistry)
+            if (b->name() == name)
+                return b;
+        return nullptr;
+    }
+
+    void initAll() {
+        for (auto* b : BridgeRegistry)
+            b->init();
+    }
+
+    void resetAll() {
+        for (auto* b : BridgeRegistry)
+            b->reset();
+    }
+
+
+    // =====================================================================================
+    //  onMessageReceived — MQTT dispatching to entities
+    // =====================================================================================
+    void onMessageReceived(String &topic, String &payload) {
+
+        for (auto &bridge : BridgeRegistry) {
+            if (bridge->readMQTT(topic, payload, timerFlushSet)) {
+                return; // Message handled, stop scanning
             }
+        }
+    }
 
-            // End retained flush
-            else if (millis() - mqttFlushStart >
-                     HestiaConfig::getParamObj("mqtt_flush_window")->readInt()) {
 
-                Serial.println(F("[HestiaCore::CoreComm | MQTT] ✅ Flush complete — active mode enabled."));
-                HestiaNet::startMessageFlush(false);
-                mqttFlushDoneAt = mqttEpoch;
-                timerFlushSet = false;
 
-                // Fully online
-                comm_state_ok = true;
+    // =====================================================================================
+    //  publishToMQTT — Centralized publication with optional logging
+    // =====================================================================================
+    void publishToMQTT(const String &topic, const String &payload, bool logIt) {
+        if (commOK()) {
+            MQTTrefreshWithDelay(1);
+            client.publish(topic.c_str(), payload.c_str());
+
+            if (logIt) {
+                logBook("HestiaCore | Publish topic: " + topic +
+                        " | payload: " + payload);
             }
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 7) ONLINE / LOSS handling
-    // -------------------------------------------------------------------------
-    if (!wifiOK || !mqttOK) {
-        comm_state_ok = false;
-        comm_state_okmem = false;
+
+    // =====================================================================================
+    //  logBook — Unified logger (Serial + HA logging)
+    // =====================================================================================
+    void logBook(const String& msg) {
+        String formatted = "[Log] " + msg;
+
+        // Local console
+        Serial.println(formatted);
+
+        // MQTT log stream (only if connected)
+        client.publish(HestiaConfig::getParam("ha_log_topic").c_str(), formatted);
     }
-
-    if (comm_state_ok) {
-        client.loop();
-    }
-
-    HardwareInit::watchdogKick();
-}
-
-
-// =====================================================================================
-//  Communication State Helpers
-// =====================================================================================
-bool commOK() {
-    return comm_state_ok;
-}
-
-/**
- * @brief Detect the first online transition after Wi-Fi + MQTT stabilizes.
- *
- * Returns true once per full communication session (epoch).
- */
-bool newSeqComm() {
-    if (comm_state_ok > comm_state_okmem) {
-        comm_state_okmem = true;
-        return true;
-    }
-    return false;
-}
-
-
-// =====================================================================================
-//  Entity Lookup Helpers
-// =====================================================================================
-HAIoTBridge* get(const String& name) {
-    for (auto* b : BridgeRegistry)
-        if (b->name() == name)
-            return b;
-    return nullptr;
-}
-
-void initAll() {
-    for (auto* b : BridgeRegistry)
-        b->init();
-}
-
-void resetAll() {
-    for (auto* b : BridgeRegistry)
-        b->reset();
-}
-
-
-// =====================================================================================
-//  onMessageReceived — MQTT dispatching to entities
-// =====================================================================================
-void onMessageReceived(String &topic, String &payload) {
-    for (auto &bridge : BridgeRegistry) {
-        if (bridge->readMQTT(topic, payload)) {
-            return; // Message handled, stop scanning
-        }
-    }
-}
-
-
-// =====================================================================================
-//  publishToMQTT — Centralized publication with optional logging
-// =====================================================================================
-void publishToMQTT(const String &topic, const String &payload, bool logIt) {
-    if (commOK()) {
-        MQTTrefreshWithDelay(1);
-        client.publish(topic.c_str(), payload.c_str());
-
-        if (logIt) {
-            logBook("HestiaCore | Publish topic: " + topic +
-                    " | payload: " + payload);
-        }
-    }
-}
-
-
-// =====================================================================================
-//  logBook — Unified logger (Serial + HA logging)
-// =====================================================================================
-void logBook(const String& msg) {
-    String formatted = "[Log] " + msg;
-
-    // Local console
-    Serial.println(formatted);
-
-    // MQTT log stream (only if connected)
-    client.publish(HestiaConfig::getParam("ha_log_topic").c_str(), formatted);
-}
 
 } // namespace HestiaCore
 // =====================================================================================

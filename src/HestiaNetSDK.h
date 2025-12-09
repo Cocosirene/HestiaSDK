@@ -102,6 +102,25 @@ namespace HestiaNet {
    */
   bool tryMQTTConnectNonBlocking();
 
+  /**************************************************************************************
+   * @brief  Gracefully stops all MQTT communications before entering OTA or other
+   *         exclusive modes. 
+   *
+   * Purpose:
+   *   - Ensures that the MQTT client is cleanly disconnected
+   *   - Prevents any further reconnection attempts by CoreComm()
+   *   - Does NOT disconnect WiFi (STA must remain active for HTTP OTA)
+   *
+   * Usage:
+   *   Called once before transitioning into a blocking OTA or other isolated mode.
+   *
+   * Notes:
+   *   - WiFi remains connected so the embedded HTTP server can continue running.
+   *   - CoreComm() must check HestiaCore::commSuspended to avoid reconnections.
+ **************************************************************************************/
+
+  void disconnectMQTT();
+
 
   // ====================================================================================
   //  MQTT Discovery (Home Assistant)
@@ -121,23 +140,26 @@ namespace HestiaNet {
 
 
   // ====================================================================================
-  //  MQTT Flush Control
+  //  MQTT Message Callback Registration
   // ====================================================================================
 
   /**
-   * @brief Global flag controlling retained-message flush mode.
-   */
-  extern bool mqttFlush;
-
-  /**
-   * @brief Enable or disable flush mode.
+   * @brief Register the MQTT inbound callback.
    *
-   * Flush mode:
-   *   • Attaches messageReceived() as MQTT callback
-   *   • Used during startup to capture retained messages without
-   *     forwarding them to HestiaCore
+   * This function installs the messageReceived() handler as the active
+   * MQTT callback. It MUST be called after each successful MQTT connection
+   * and strictly BEFORE any call to client.subscribe().
+   *
+   * Rationale:
+   *   Retained messages are delivered immediately after SUBSCRIBE.
+   *   If no callback is installed at that moment, retained messages are lost.
+   *
+   * Notes:
+   *   • This function does not toggle flush mode.
+   *   • It only ensures that the MQTT client is prepared to receive messages.
+   *   • Flush control is handled separately via mqttFlush and HestiaCore logic.
    */
-  void startMessageFlush(bool flush);
+  void startMessageReceived();
 
 
   // ====================================================================================
@@ -147,10 +169,7 @@ namespace HestiaNet {
   /**
    * @brief Central MQTT message callback.
    *
-   * Flush mode:
-   *   • Prints messages without dispatching them
-   *
-   * Normal mode:
+    * Behavior:
    *   • Forwards messages to HestiaCore::onMessageReceived()
    */
   void messageReceived(String &topic, String &payload);

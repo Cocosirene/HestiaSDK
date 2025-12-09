@@ -143,7 +143,7 @@ public:
    *
    * @return true if this bridge handled the message.
    */
-  bool readMQTT(String& topic, String& payload);
+  bool readMQTT(String& topic, String& payload, bool flushMode);
 
   // -------------------------------------------------------------------------
 // Read accessors

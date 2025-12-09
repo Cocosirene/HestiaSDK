@@ -111,7 +111,7 @@ namespace HardwareInit {
 
     Serial.printf("[Watchdog] ✓ Started with timeout: %d ms\n", timeoutMs);
     watchdogInitialized = true;
-}
+ }
 
 
   /*****************************************************************************************

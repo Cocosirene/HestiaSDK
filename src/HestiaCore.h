@@ -56,6 +56,14 @@ namespace HestiaCore {
    */
   bool InitValueNVS();
 
+  
+  /**
+   * @brief HAInitDone setter — called from main after HAInit()
+   *
+  * @param v New value for the HA initialization done flag.
+   */
+  void setHAInitDone(bool v);
+
   /**
    * @brief Instantiate all entities from the active BridgeConfig table and
    *        register them in BridgeRegistry.

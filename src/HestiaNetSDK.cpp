@@ -324,6 +324,29 @@ namespace HestiaNet {
     return false;
   }
 
+  /**************************************************************************************
+   * @brief  Gracefully disconnects MQTT without affecting WiFi.
+   *
+   * Rationale:
+   *   - In blocking OTA mode, MQTT must be terminated because:
+   *        • no reconnection attempts may occur
+   *        • no messages should be processed or published
+   *        • network stack must remain stable
+   *   - WiFi must remain active because OTA HTTP requires STA connectivity.
+   *
+   * Behavior:
+   *   - If MQTT is connected: perform a clean disconnect.
+   *   - Otherwise: do nothing.
+   **************************************************************************************/
+  void disconnectMQTT() {
+      if (client.connected()) {
+          client.disconnect();   // Cleanly close the MQTT session
+      }
+      // IMPORTANT:
+      // - Do NOT call WiFi.disconnect()
+      // - STA must remain active for OTA HTTP upload
+  }
+
 
 /*****************************************************************************************
  *  MQTT Discovery — Publish HA discovery JSON
@@ -388,27 +411,25 @@ void MQTTDiscovery() {
 
 
 /*****************************************************************************************
- *  MQTT Flush Toggle
+ *  MQTT Message Callback Registration
  *
  *  Purpose:
- *    Activates or deactivates retained-message flush mode.
+ *    Registers the MQTT inbound message callback used by HestiaNet. 
+ *    This function MUST be called before any MQTT subscription occurs, so that retained
+ *    messages delivered immediately after a SUBSCRIBE are correctly captured.
  *
  *  Behavior:
- *    • flush = true  → HestiaNet captures all incoming retained messages
- *                       without forwarding them to the entity layer.
- *    • flush = false → Normal entity dispatch resumes.
+ *    • Installs the messageReceived(...) handler as the active MQTT callback.
+ *    • Ensures that retained messages are not lost during initial connection or reconnect.
  *
- *  Notes:
- *    • The callback is reassigned dynamically.
+ *  Usage Requirements:
+ *    • Call startMessageReceived() immediately after client.connect(), 
+ *      and strictly BEFORE client.subscribe().
+ *
+
  *****************************************************************************************/
-void startMessageFlush(bool flush) {
-  mqttFlush = flush;
-
-  if (flush)
+void startMessageReceived() {
     client.onMessage(messageReceived);
-
-  Serial.printf("[HestiaNet | MQTT] %s reception mode\n",
-                flush ? "🔭 Flush" : "✓ Active");
 }
 
 
@@ -417,18 +438,12 @@ void startMessageFlush(bool flush) {
  *  MQTT Incoming Message Callback
  *
  *  Behavior:
- *    • If flush mode is active, messages are printed but not processed.
- *    • Otherwise, messages are forwarded to HestiaCore’s dispatch layer.
+ *    • Messages are forwarded to HestiaCore’s dispatch layer.
  *****************************************************************************************/
 void messageReceived(String &topic, String &payload) {
 
-  if (mqttFlush) {
-    Serial.println("HestiaNet::messageReceived [flush] " + topic + " - " + payload);
-    return;
-  }
-
-  Serial.println("HestiaNet::messageReceived " + topic + " - " + payload);
   HestiaCore::onMessageReceived(topic, payload);
+  // Serial.println("HAIotBridge::messageReceived [flush] " + topic + " - " + payload);
 }
 
 } // namespace HestiaNet

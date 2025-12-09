@@ -122,9 +122,13 @@ bool HAIoTBridge::onChange() {
 //   • If the topic matches, the payload is normalized and applied.
 //   • HA_CONTROL types persist the value and re-publish.
 // -----------------------------------------------------------------------------
-bool HAIoTBridge::readMQTT(String &topic, String &payload) {
+bool HAIoTBridge::readMQTT(String &topic, String &payload, bool flushMode) {
   // 1) Check input channel eligibility
   if (_topicFrom.isEmpty() || _type == TypeHA::HA_INDICATOR) {
+    return false;
+  }
+  if (flushMode && _type != TypeHA::HA_ENTITIES) {
+    Serial.println("HAIotBridge::messageReceived [flush] " + topic + " - " + payload);
     return false;
   }
 
