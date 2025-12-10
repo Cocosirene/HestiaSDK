@@ -13,6 +13,8 @@
 static WebServer server(80);
 static int loginAttempts = 0;
 static const int MAX_ATTEMPTS = 5;
+static uint32_t lastActivity = 0;
+static const uint32_t OTA_TIMEOUT_MS = 10UL * 60UL * 1000UL;   // 10 minutes
 
 // ---------------------------------------------------------------------------
 // HELPERS
@@ -105,12 +107,17 @@ static void handleOtaPage()
     html += "#bar { width:0%; height:100%; background:#4CAF50; }";
     html += "</style></head><body>";
 
+    // TITRES
     html += "<h3>Update firmware by over the air (OTA)</h3>";
     html += "<h2>" + title + "</h2>";
 
-    // formulaire remplacé par un handler JS
+    // COMPTE À REBOURS
+    html += "<p id='countdown' style='font-size:18px; margin-bottom:20px;'>Time remaining: 10m 00s</p>";
+
+    // INPUT FICHIER
     html += "<div class='row'><input id='file' type='file'></div>";
 
+    // BOUTONS
     html += "<div class='row'>";
     html += "<button class='btn' onclick='startUpload()'>Update</button>";
     html += "<form method=\"POST\" action=\"/cancel\" style=\"display:inline;\">";
@@ -118,21 +125,45 @@ static void handleOtaPage()
     html += "</form>";
     html += "</div>";
 
-    // barre de progression
+    // BARRE PROGRESSION
     html += "<div id='progress'><div id='bar'></div></div>";
     html += "<p id='status'></p>";
 
-    // JAVASCRIPT UPLOAD + PROGRESSION
+    // JAVASCRIPT
     html += "<script>";
+
+    // ---------------------------------------------------------------
+    // TIMER 10 minutes (600 secondes)
+    // ---------------------------------------------------------------
+    html += "var timeoutSec = 600;";
+    html += "function updateCountdown(){";
+    html += "  var m = Math.floor(timeoutSec/60);";
+    html += "  var s = timeoutSec % 60;";
+    html += "  document.getElementById('countdown').innerText = "
+            "'Time remaining: ' + m + 'm ' + (s<10?'0':'') + s + 's';";
+    html += "  timeoutSec--;";
+    html += "}";
+    html += "setInterval(updateCountdown, 1000);";
+
+    // RESET TIMER FRONTEND
+    html += "function resetTimer(){ timeoutSec = 600; }";
+    html += "document.getElementById('file').addEventListener('change', resetTimer);";
+
+    // ---------------------------------------------------------------
+    // UPLOAD + PROGRESSION
+    // ---------------------------------------------------------------
     html += "function startUpload(){";
     html += " var f = document.getElementById('file').files[0];";
     html += " if(!f){ alert('Select a file first'); return; }";
 
+    html += " resetTimer();"; // activité détectée
+
     html += " var xhr = new XMLHttpRequest();";
     html += " xhr.open('POST', '/upload', true);";
 
-    // progression %
+    // PROGRESSION
     html += " xhr.upload.onprogress = function(e){";
+    html += "   resetTimer();"; // activité → reset
     html += "   if(e.lengthComputable){";
     html += "     var p = Math.round((e.loaded / e.total) * 100);";
     html += "     document.getElementById('bar').style.width = p + '%';";
@@ -140,19 +171,22 @@ static void handleOtaPage()
     html += "   }";
     html += " };";
 
-    // fin / reboot
+    // FIN UPLOAD
     html += " xhr.onload = function(){";
     html += "   document.getElementById('status').innerHTML = 'Upload complete. Device rebooting…';";
     html += " };";
+
+  
 
     html += " var form = new FormData();";
     html += " form.append('firmware', f);";
     html += " xhr.send(form);";
     html += "}";
-    html += "</script>";
 
+    html += "</script>";
     html += "</body></html>";
 
+    lastActivity = millis();   // reset timer serveur
     server.send(200, "text/html; charset=utf-8", html);
 }
 
@@ -168,16 +202,19 @@ static void handleUpload()
 
     if (up.status == UPLOAD_FILE_START)
     {
-        loginAttempts = 0;
+      lastActivity = millis();  
+      loginAttempts = 0;
         Update.begin();   // no size limit specified, allows auto-detection
     }
     else if (up.status == UPLOAD_FILE_WRITE)
     {
-        Update.write(up.buf, up.currentSize);
+      lastActivity = millis();  
+      Update.write(up.buf, up.currentSize);
     }
     else if (up.status == UPLOAD_FILE_END)
     {
-        if (Update.end(true))
+      lastActivity = millis();
+      if (Update.end(true))
         {
             server.send(200, "text/html; charset=utf-8",
                 "<html><body><h2>Firmware updated successfully. Rebooting…</h2></body></html>");
@@ -190,6 +227,7 @@ static void handleUpload()
                 "<html><body><h2>Update failed.</h2></body></html>");
         }
     }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -243,12 +281,17 @@ void HestiaOTA_Web_Start()
 
     configureRoutes();
     server.begin();
+    lastActivity = millis();
 
     // BLOCKING LOOP (as per your specification)
     while (true)
     {
         server.handleClient();
         HardwareInit::watchdogKick();
+
+        if (millis() - lastActivity > OTA_TIMEOUT_MS) {
+          rebootDevice();
+        }
         delay(2);
     }
 }
