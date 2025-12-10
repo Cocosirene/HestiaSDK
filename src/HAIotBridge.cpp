@@ -324,6 +324,7 @@ void HAIoTBridge::saveAndPublish(const String& val) {
 // Logging is optional and controlled by setLogWrites().
 // -----------------------------------------------------------------------------
 void HAIoTBridge::publish(const String& val) {
+
   if (_topicTo.length() == 0) return;
   HestiaCore::publishToMQTT(_topicTo, val, _logWrites);
 }

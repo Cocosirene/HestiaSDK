@@ -105,7 +105,20 @@ namespace HestiaCore {
   // =====================================================================================
   //  Communication State Indicators
   // =====================================================================================
-  extern bool comm_state_ok;      ///< True when Wi-Fi + MQTT are both operational
+  /**
+   * @brief True when the *entire* communication pipeline has completed.
+   *
+   * Meaning:
+   *   • Wi-Fi connected
+   *   • MQTT connected
+   *   • MQTT Discovery published
+   *   • MQTT subscriptions established
+   *   • Retained-message flush window completed
+   *   • HAInit() fully executed (ha_init_done == true)
+   *
+   * This flag represents the final, stable, fully-synchronized operational state.
+   */
+  extern bool comm_state_ok;      
   extern bool comm_state_okmem;   ///< One-shot transition detector (new online session)
 
   // =====================================================================================
@@ -113,9 +126,36 @@ namespace HestiaCore {
   // =====================================================================================
 
   /**
-   * @brief Check whether the full communication stack is online.
+   * @brief Check whether MQTT communication with Home Assistant is available.
+   *
+   * Definition:
+   *    commOK() == (mqttOK == true) && (HA_online == true)
+   *
+   * Meaning:
+   *   • MQTT transport is operational
+   *   • Home Assistant has reported HA_STATUS = ON
+   *
+   * This is the minimal condition required to allow MQTT publications.
+   * It does NOT imply discovery completion, subscription readiness, or HAInit completion.
    */
   bool commOK();
+
+  /**
+   * @brief Check whether the entire communication pipeline is fully operational.
+   *
+   * Definition:
+   *    InitHAOK() == comm_state_ok
+   *
+   * Meaning:
+   *   • Full MQTT + HA pipeline is complete
+   *   • All retained messages have been flushed
+   *   • All MQTT discovery and subscriptions are active
+   *   • HAInit() has completed successfully
+   *
+   * This is the highest-level readiness indicator.
+   */
+  bool InitHAOK();
+
 
   /**
    * @brief Detect the beginning of a new communication session.
@@ -153,8 +193,14 @@ namespace HestiaCore {
   /**
    * @brief Centralized MQTT publication function.
    *
-   * All bridges must publish through this method to ensure consistency,
-   * logging, and proper synchronization with the communication pipeline.
+   * Publication Rules:
+   *   • publishToMQTT() is allowed as soon as commOK() == true
+   *     (MQTT connected + HA online).
+   *
+   * Notes:
+   *   • Full pipeline completion (InitHAOK) is NOT required for publication.
+   *   • Using commOK() avoids deadlocks during HAInit() publishing.
+   *   • This function MUST NOT wait for comm_state_ok.
    */
   void publishToMQTT(const String &topic, const String &payload, bool logIt);
 

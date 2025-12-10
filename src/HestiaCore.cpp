@@ -49,9 +49,11 @@ namespace HestiaCore {
     // =====================================================================================
     //  Communication State and Watchdog Tracking
     // =====================================================================================
-    bool comm_state_ok     = false;   // Full pipeline operational (Wi-Fi + MQTT + HA + HAInit)
-    bool comm_state_okmem  = false;   // Legacy flag (kept for compatibility if needed)
-    bool wdtInitialized    = false;   // Watchdog initialization state
+
+    bool comm_state_ok     = false;         // Full pipeline operational (Wi-Fi + MQTT + HA + HAInit)
+    bool comm_state_okmem  = false;         // Legacy flag (kept for compatibility if needed)
+    bool wdtInitialized    = false;         // Watchdog initialization state
+    bool mqttOK            = false;         // MQTT connection state
 
     // -------------------------------------------------------------------------
     //  HA-layer state
@@ -217,7 +219,7 @@ namespace HestiaCore {
     };
 
     void CoreComm() {
-        static bool wifiOK = false, mqttOK = false;
+        static bool wifiOK = false;
         static uint8_t wifiEpoch = 0, mqttEpoch = 0;
 
         static uint8_t wifiInfoDoneAt = 0;
@@ -449,6 +451,17 @@ namespace HestiaCore {
     //  Communication State Helpers
     // =====================================================================================
     bool commOK() {
+        // Serial.println(ha_online ? "HA Online" : "HA Offline");
+        // Serial.println(mqttOK ? "MQTT Online" : "MQTT Offline");
+        return mqttOK && ha_online;
+    }
+
+    /**
+     * @brief Check whether the entire communication pipeline is fully operational.
+     *
+     * Returns true once per full communication session (epoch) and INIT_HA.
+     */
+    bool InitHAOK(){
         return comm_state_ok;
     }
 
