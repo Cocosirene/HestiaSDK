@@ -27,7 +27,7 @@ static String makeTitle()
 
 static void rebootDevice()
 {
-    server.send(200, "text/html",
+    server.send(200, "text/html; charset=utf-8",
         "<html><body><h2>Rebooting...</h2></body></html>");
     delay(1500);
     ESP.restart();
@@ -58,7 +58,7 @@ static void handleLoginPage(bool invalid = false)
 
     html += "</body></html>";
 
-    server.send(200, "text/html", html);
+    server.send(200, "text/html; charset=utf-8", html);
 }
 
 static void handleLoginPost()
@@ -94,23 +94,69 @@ static void handleLoginPost()
 
 static void handleOtaPage()
 {
+    String title = makeTitle();
+
     String html;
-    html += "<html><body>";
-    html += "<h2>" + makeTitle() + "</h2>";
+    html += "<html><head><style>";
+    html += "body { font-family: sans-serif; text-align:center; margin-top:40px; }";
+    html += ".row { margin: 15px; }";
+    html += ".btn { padding:10px 22px; margin:0 10px; }";
+    html += "#progress { width:80%; height:20px; background:#ddd; margin:auto; }";
+    html += "#bar { width:0%; height:100%; background:#4CAF50; }";
+    html += "</style></head><body>";
 
-    html += "<form method='POST' action='/upload' enctype='multipart/form-data'>";
-    html += "<input type='file' name='firmware'><br><br>";
-    html += "<button type='submit'>Update</button>";
-    html += "</form><br>";
+    html += "<h3>Update firmware by over the air (OTA)</h3>";
+    html += "<h2>" + title + "</h2>";
 
-    html += "<form method='POST' action='/cancel'>";
-    html += "<button type='submit'>Cancel</button>";
+    // formulaire remplacé par un handler JS
+    html += "<div class='row'><input id='file' type='file'></div>";
+
+    html += "<div class='row'>";
+    html += "<button class='btn' onclick='startUpload()'>Update</button>";
+    html += "<form method=\"POST\" action=\"/cancel\" style=\"display:inline;\">";
+    html += "<button class='btn' type='submit'>Cancel</button>";
     html += "</form>";
+    html += "</div>";
+
+    // barre de progression
+    html += "<div id='progress'><div id='bar'></div></div>";
+    html += "<p id='status'></p>";
+
+    // JAVASCRIPT UPLOAD + PROGRESSION
+    html += "<script>";
+    html += "function startUpload(){";
+    html += " var f = document.getElementById('file').files[0];";
+    html += " if(!f){ alert('Select a file first'); return; }";
+
+    html += " var xhr = new XMLHttpRequest();";
+    html += " xhr.open('POST', '/upload', true);";
+
+    // progression %
+    html += " xhr.upload.onprogress = function(e){";
+    html += "   if(e.lengthComputable){";
+    html += "     var p = Math.round((e.loaded / e.total) * 100);";
+    html += "     document.getElementById('bar').style.width = p + '%';";
+    html += "     document.getElementById('status').innerText = p + '%';";
+    html += "   }";
+    html += " };";
+
+    // fin / reboot
+    html += " xhr.onload = function(){";
+    html += "   document.getElementById('status').innerHTML = 'Upload complete. Device rebooting…';";
+    html += " };";
+
+    html += " var form = new FormData();";
+    html += " form.append('firmware', f);";
+    html += " xhr.send(form);";
+    html += "}";
+    html += "</script>";
 
     html += "</body></html>";
 
-    server.send(200, "text/html", html);
+    server.send(200, "text/html; charset=utf-8", html);
 }
+
+
 
 // ---------------------------------------------------------------------------
 // HANDLE UPLOAD STREAMING
@@ -133,14 +179,14 @@ static void handleUpload()
     {
         if (Update.end(true))
         {
-            server.send(200, "text/html",
+            server.send(200, "text/html; charset=utf-8",
                 "<html><body><h2>Firmware updated successfully. Rebooting…</h2></body></html>");
             delay(1500);
             ESP.restart();
         }
         else
         {
-            server.send(500, "text/html",
+            server.send(500, "text/html; charset=utf-8",
                 "<html><body><h2>Update failed.</h2></body></html>");
         }
     }
