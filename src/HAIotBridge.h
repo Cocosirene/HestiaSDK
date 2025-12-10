@@ -190,6 +190,15 @@ bool readBool() const;
  */
 void reset();
 
+// -------------------------------------------------------------------------
+// publishStateToHA
+// -------------------------------------------------------------------------
+/**
+   * @brief Publish the value to MQTT using the configured state topic.
+   *
+   * No action is taken if the entity has no outbound topic.
+   */
+  void publishValueToHA();
 
 // -------------------------------------------------------------------------
 // Accessors

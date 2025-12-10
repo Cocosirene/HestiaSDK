@@ -66,10 +66,19 @@ void HAIoTBridge::init() {
   }
 
   _initialized = true;
-  publish(_value);
+
 }
 
-// -----------------------------------------------------------------------------
+// -------------------------------------------------------------------------
+// publishValueToHA
+// -------------------------------------------------------------------------
+
+void HAIoTBridge::publishValueToHA(){
+  if (_type == TypeHA::HA_CONTROL) {
+    publish(_value);
+  }
+}
+
 // Local write
 // -----------------------------------------------------------------------------
 // Updates the internal value and publishes it.

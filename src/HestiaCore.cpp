@@ -57,6 +57,7 @@ namespace HestiaCore {
     //  HA-layer state
     // -------------------------------------------------------------------------
     static bool     ha_online           = false;  // HA_online bridge current value
+    static bool     ha_onlineMem        = false;  // HA_online bridge old value
     static bool     ha_init_done        = false;  // Set via setHAInitDone() from main
     static uint8_t  haEpoch             = 0;      // Counts HA ONLINE sessions (OFF→ON)
     static uint8_t  newSeqCommEpochMem  = 0;      // Last HA epoch for which newSeqComm() a été consommé
@@ -91,8 +92,6 @@ namespace HestiaCore {
      * Behavior:
      *   • Iterates through the registry and invokes each entity's init() method.
      *   • Each entity decides whether to restore from NVS or use default metadata.
-     *   • Initial MQTT publishing is triggered within init(), but only if communications
-     *     subsystems are already active.
      */
     bool InitValueNVS() {
         Serial.println(F("\n=== [HestiaCore::InitValueNVS] Restoring local NVS values ==="));
@@ -105,6 +104,29 @@ namespace HestiaCore {
         Serial.println(F("=== [HestiaCore::InitValueNVS] Local initialization complete ===\n"));
         return true;
     }
+
+    // =====================================================================================
+    //  publishValuesToHA() — Publish values to HA through each bridge object
+    // =====================================================================================
+    /**
+     * @brief Publish all HAIoTBridge-controlled values to HA.
+     *
+     * Behavior:
+     *   • Iterates through the registry and invokes each entity's init() method.
+     *   • Publish MQTT to HA for each entity.
+     */
+    bool publishValuesToHA() {
+        Serial.println(F("\n=== [HestiaCore::publishValuesToHA] Publishing values to HA ==="));
+
+        for (auto* bridge : BridgeRegistry) {
+            if (!bridge) continue;
+            bridge->publishValueToHA();
+        }
+
+        Serial.println(F("=== [HestiaCore::publishValuesToHA] Publishing complete ===\n"));
+        return true;
+    }
+
 
     // =====================================================================================
     //  HAInitDone setter — called from main after HAInit()
@@ -206,6 +228,8 @@ namespace HestiaCore {
 
         static unsigned long mqttFlushStart = 0;
 
+        // Cache du bridge HA_online
+        static HAIoTBridge* haOnlineBridge = nullptr;
         // -------------------------------------------------------------------------
         // 1) Wi-Fi Guard: non-blocking reconnection attempts
         // -------------------------------------------------------------------------
@@ -229,14 +253,6 @@ namespace HestiaCore {
                 HestiaNet::doWiFiInfo();
                 wifiInfoDoneAt = wifiEpoch;
             }
-
-            // mDNS (disabled)
-            /*
-            else if (mdnsDoneAt != wifiEpoch) {
-                HestiaNet::registerMDNS();
-                mdnsDoneAt = wifiEpoch;
-            }
-            */
 
             else {
                 wifiReady = true;
@@ -302,20 +318,126 @@ namespace HestiaCore {
                     timerFlushSet = false;
 
                     // Fully online
-                    comm_state_ok = true;
+                    // comm_state_ok = true;
                 }
             }
         }
 
+        // ---------------------------------------------------------------------
+        // 7) HA Online tracking (above MQTT)
+        // ---------------------------------------------------------------------
+        if (mqttOK && mqttFlushDoneAt == mqttEpoch) {
+
+            // Must be declared immediately after entering the MQTT section
+            static uint8_t lastHandledMqttEpoch = 0;
+            bool mqttJustConnected = (mqttEpoch != lastHandledMqttEpoch);
+            
+            // Resolve the HA_online bridge once
+            if (!haOnlineBridge) {
+                haOnlineBridge = HestiaCore::get("IotBridge_HA_online");
+                if (!haOnlineBridge) {
+                    Serial.println(F("[HestiaCore::CoreComm] WARNING: HA_online bridge not found."));
+                    // If this bridge does not exist, HA handshaking can never complete.
+                    // → The system will never reach full HA-ready communication state.
+                }
+            }
+
+            if (haOnlineBridge) {
+                
+                bool haVal = haOnlineBridge->readBool();
+                
+
+                // -------------------------------------------------------------
+                // CASE C: New MQTT session AND HA_online is already TRUE
+                // -------------------------------------------------------------
+                if (mqttJustConnected && haVal) {
+
+                    ha_online     = true;
+                    ha_onlineMem  = false;
+                    ha_init_done  = false;
+                    comm_state_ok = false;
+
+                    haEpoch++;
+                    lastHandledMqttEpoch = mqttEpoch;
+                    Serial.println(haVal ? F("HA_online = TRUE"): F("HA_online = FALSE"));
+                    Serial.printf(
+                        "[HestiaCore::CoreComm | HA] 🟢 HA online (retained) — starting HA epoch #%u\n",
+                        haEpoch
+                    );
+                }
+
+                // -------------------------------------------------------------
+                // CASE A: HA transitioned OFF → ON (normal operation)
+                // -------------------------------------------------------------
+                if (haOnlineBridge->onChange() && haVal) {
+
+                    ha_online     = true;
+                    ha_onlineMem  = false;
+                    ha_init_done  = false;
+                    comm_state_ok = false;
+
+                    haEpoch++;
+                    Serial.println(haVal ? F("HA_online = TRUE"): F("HA_online = FALSE"));
+                    Serial.printf(
+                        "[HestiaCore::CoreComm | HA] 🟢 HA online — starting HA epoch #%u\n",
+                        haEpoch
+                    );
+                }
+
+                // -------------------------------------------------------------
+                // CASE B: HA transitioned ON → OFF
+                // -------------------------------------------------------------
+                if (haOnlineBridge->onChange() && !haVal) {
+                    Serial.println(haVal ? F("HA_online = TRUE"): F("HA_online = FALSE"));
+                    ha_online     = false;
+                    ha_onlineMem  = false;
+                    ha_init_done  = false;
+                    comm_state_ok = false;
+
+                    Serial.println(
+                        F("[HestiaCore::CoreComm | HA] 🔴 HA offline — re-entering HA sync sequence")
+                    );
+                }
+            }
+
+            // -------------------------------------------------------------
+            // Finalization logic remains unchanged
+            // -------------------------------------------------------------
+            if (wifiOK && mqttOK && ha_online && ha_init_done &&
+                (haInitDoneAtEpoch != haEpoch)) {
+
+                comm_state_ok    = true;
+                comm_state_okmem = false;
+                haInitDoneAtEpoch = haEpoch;
+
+                Serial.printf(
+                    "[HestiaCore::CoreComm | HA] ✅ HAInit complete — full comm OK (HA epoch #%u)\n",
+                    haEpoch
+                );
+            }
+        }
+        
+
         // -------------------------------------------------------------------------
-        // 7) ONLINE / LOSS handling
+        // 8) ONLINE / LOSS handling (Wi-Fi / MQTT)
         // -------------------------------------------------------------------------
         if (!wifiOK || !mqttOK) {
             comm_state_ok = false;
             comm_state_okmem = false;
+            ha_online        = false;
+            ha_onlineMem     = false;
+            ha_init_done     = false;
+
+            // haEpoch is NOT reset: it counts valid HA ONLINE sessions only.
         }
 
-        if (comm_state_ok) {
+        // -------------------------------------------------------------------------
+        // 9) MQTT client loop
+        // -------------------------------------------------------------------------
+        // MQTT loop must run as long as MQTT is connected, even if HA layer is not
+        // fully synchronized. Retained-message filtering is still handled by
+        // timerFlushSet in readMQTT().
+        if (mqttOK) {
             client.loop();
         }
 
@@ -336,8 +458,8 @@ namespace HestiaCore {
      * Returns true once per full communication session (epoch).
      */
     bool newSeqComm() {
-        if (comm_state_ok > comm_state_okmem) {
-            comm_state_okmem = true;
+        if (ha_online > ha_onlineMem) {
+            ha_onlineMem = true;
             return true;
         }
         return false;

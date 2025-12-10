@@ -56,8 +56,16 @@ namespace HestiaCore {
    */
   bool InitValueNVS();
 
-  
   /**
+   * @brief Publish all HAIoTBridge-controlled values to HA.
+   *
+   * Behavior:
+   *   • Iterates through the registry and invokes each entity's init() method.
+   *   • Publish MQTT to HA for each entity.
+   */
+  bool publishValuesToHA();
+
+    /**
    * @brief HAInitDone setter — called from main after HAInit()
    *
   * @param v New value for the HA initialization done flag.
