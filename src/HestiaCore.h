@@ -70,7 +70,7 @@ namespace HestiaCore {
    *
   * @param v New value for the HA initialization done flag.
    */
-  void setHAInitDone(bool v);
+  void setHAInitDone();
 
   /**
    * @brief Instantiate all entities from the active BridgeConfig table and

@@ -308,7 +308,7 @@ namespace HestiaNet {
       wasConnected = true;
       tryCount = 0;
       nextDelay = 100;
-      return true;
+      return false; // false because caller may need to resubscribe
     }
 
     Serial.println(F("[HestiaNet | MQTT] ✖ Connection failed"));
