@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "HestiaCore.h"
+#include "HestiaTools.h"
 
 // =====================================================================================
 // Internal storage for bridge configuration (injected externally)
@@ -207,14 +208,14 @@ namespace HestiaCore {
         WIFI_NOT_READY,
         WIFI_READY,
         MQTT_READY,
+        HA_ONLINE_WAIT,
+        HA_ONLINE_CONFIRM,
         DISCOVERY,
         START_FLUSH,
         SUBSCRIPTION,
         START_TIMER_FLUSH,
         CHECK_TIMER_FLUSH,
         END_FLUSH,
-        HA_ONLINE_WAIT,
-        HA_ONLINE_CONFIRM,
         HA_NEWSEQCOM,
         HA_INIT_WAIT,
         HA_INIT_DONE,
@@ -228,6 +229,11 @@ namespace HestiaCore {
 
         // Cache du bridge HA_online
         static HAIoTBridge* haOnlineBridge = nullptr;
+        static HAIoTBridge* haHeartbeatBridge = nullptr;
+        // Cache heartbeat timeout value
+        static uint32_t haHbTimeout =
+                 HestiaConfig::getParamObj("ha_heartbeat_timeout_ms")->readInt();
+        static const char* HA_HB_TIMER = "HA_HB_TIMER";
 
         // -------------------------------------------------------------------------
         // 1) Wi-Fi Guard: non-blocking reconnection attempts
@@ -266,14 +272,44 @@ namespace HestiaCore {
         if (!haOnlineBridge) {
             haOnlineBridge = HestiaCore::get("IotBridge_HA_online");
         }
+        if (!haHeartbeatBridge) {
+            haHeartbeatBridge = HestiaCore::get("IotBridge_HA_heartbeat");
+        }   
 
         switch (coreState) {
 
             // =====================  MQTT LAYER  =====================
             case CommState::MQTT_READY:
-                coreState = CommState::DISCOVERY;
+                Serial.println(F("[CoreComm] MQTT ready → Waiting for HA_online"));
+                coreState = CommState::HA_ONLINE_WAIT;
                 break;
             
+                // =====================  HA SYNCHRO  =====================
+            case CommState::HA_ONLINE_WAIT:
+            {
+                HestiaNet::startMessageReceived(); // Start MQTT message received
+                String topic = "";
+                if (haOnlineBridge)
+                    topic = haOnlineBridge->topicFrom();
+                if (topic.length() > 0){
+                    client.subscribe(topic.c_str());
+                } else {
+                    Serial.println(F("[CoreComm] WARNING: HA_online bridge not found or has no topic."));
+                }
+                ha_ok = haOnlineBridge && haOnlineBridge->readBool();
+                if (ha_ok) {
+                    Serial.println(F("[CoreComm] HA_online detected → proceeding"));
+                    coreState  = CommState::HA_ONLINE_CONFIRM;
+                } else {
+                    coreState = CommState::HA_ONLINE_WAIT;
+                }
+                break;
+            }
+            case CommState::HA_ONLINE_CONFIRM:
+                Serial.println(F("[CoreComm] HA confirmed online → Starting HA pipeline"));
+                Serial.flush();
+                coreState = CommState::DISCOVERY;
+                break;
             
             // =====================  DISCOVERY  =====================
             case CommState::DISCOVERY:
@@ -328,7 +364,6 @@ namespace HestiaCore {
                 // Flush terminé : on peut maintenant attendre HA_online
                 FlushState   = false;
                 Serial.println(F("[HestiaCore::CoreComm | MQTT] 🔭 Retained message flush complete."));
-                Serial.println(F("[HestiaCore::CoreComm | END FLUSH] 🚀 Entering HA online wait state."));
                 Serial.flush();
                 ha_ok = haOnlineBridge && haOnlineBridge->readBool();
                 if (!ha_ok) {
@@ -336,26 +371,10 @@ namespace HestiaCore {
                     coreState = CommState::HA_ONLINE_WAIT;
                 }
                 else {
-                    coreState = CommState::HA_ONLINE_CONFIRM;
-                }
-                
-                break;
-
-            // =====================  HA SYNCHRO  =====================
-            case CommState::HA_ONLINE_WAIT:
-                ha_ok = haOnlineBridge && haOnlineBridge->readBool();
-                if (ha_ok) {
-                    Serial.println("[CoreComm] HA is online, confirming...");
-                    coreState  = CommState::HA_ONLINE_CONFIRM;
+                    coreState = CommState::HA_NEWSEQCOM;
                 }
                 break;
 
-            case CommState::HA_ONLINE_CONFIRM:
-                Serial.println(F("[HestiaCore::CoreComm | HA ] ✅ HA is online."));
-                Serial.println(F("[HestiaCore::CoreComm | HAInit ] ⏳ Waiting for HAInit to complete..."));
-                Serial.flush();
-                coreState = CommState::HA_NEWSEQCOM;
-                break;
 
             // =====================  HAInit  =====================
             case CommState::HA_NEWSEQCOM:
@@ -369,21 +388,47 @@ namespace HestiaCore {
                 coreState = CommState::HA_INIT_WAIT;
                 break;
 
-            case CommState::HA_INIT_DONE:
+            case CommState::HA_INIT_DONE:  
+            {       
                 Serial.println(F("\n=== [HestiaCore::CoreComm | HAInit ] ✅  HAInit complete. System running. ===\n"));
+
+                // start HA heartbeat timeout
+                HestiaTools::Tempo(HA_HB_TIMER, haHbTimeout, "oneshotInit");
+                //hbtimer = millis() + haHbTimeout;
+                
                 coreState = CommState::SYSTEM_RUNNING;
                 break;
-
+            }
             case CommState::SYSTEM_RUNNING:
+            {
                 ha_ok = haOnlineBridge && haOnlineBridge->readBool();
+
+                // 1) Si HA_online = false → retour HA_ONLINE_WAIT
                 if (!ha_ok) {
-                        Serial.println(F("[HestiaCore::CoreComm | HA] ✅ HA is offline."));
+                        Serial.println(F("[CoreComm] HA offline detected → entering HA_ONLINE_WAIT"));
                         coreState = CommState::HA_ONLINE_WAIT;
-                    }
+                }
+
+                // 2) Heartbeat HA → ESP
+
+                bool hbChanged = haHeartbeatBridge && haHeartbeatBridge->onChange();
+                //String hb = haHeartbeatBridge->read();
+                //Serial.println(hb);
+                if (hbChanged) {
+                    //hbtimer = millis() + haHbTimeout;
+                     HestiaTools::Tempo(HA_HB_TIMER, haHbTimeout, "oneshotInit"); // reset watchdog
+                    //Serial.println(F("[CoreComm] HA heartbeat received → watchdog reset"));
+                }
+                else if (HestiaTools::Tempo(HA_HB_TIMER, haHbTimeout, "oneshot?")) {
+                    //HestiaTools::Tempo("heartbeatDelay", haHbTimeout, "oneshot?")
+                    Serial.println(F("[CoreComm] WARNING: HA heartbeat timeout"));
+                    coreState = CommState::HA_ONLINE_WAIT;
+                    break;
+                }
+            }  
+
+                default:
                 break;
-            
-            default:
-            break;
         }
 
         // MQTT loop + watchdog, tant que MQTT reste connecté

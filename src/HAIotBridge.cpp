@@ -85,7 +85,7 @@ void HAIoTBridge::publishValueToHA(){
 // If the bridge is HA_CONTROL, the value is saved to NVS before publishing.
 //
 void HAIoTBridge::write(const String& v) { 
-  _value = normalize(_decimals, v);
+  _value = v;
   _valueMem = _value;
   if (_type == TypeHA::HA_CONTROL) {
     saveAndPublish(_value);
@@ -147,8 +147,8 @@ bool HAIoTBridge::readMQTT(String &topic, String &payload, bool flushMode) {
   }
 
   // 3) Process message
-  Serial.printf("[MQTT] %s <- %s\n", _name.c_str(), payload.c_str());
-  _value = normalize(_decimals, payload);
+  // Serial.printf("[MQTT] %s <- %s\n", _name.c_str(), payload.c_str());
+  _value = payload;
   
   if (_type == TypeHA::HA_CONTROL) {
     saveAndPublish(_value);
@@ -326,7 +326,8 @@ void HAIoTBridge::saveAndPublish(const String& val) {
 void HAIoTBridge::publish(const String& val) {
 
   if (_topicTo.length() == 0) return;
-  HestiaCore::publishToMQTT(_topicTo, val, _logWrites);
-}
+    // Serial.printf("[HAIoTBridge::publish] %s -> %s\n", _topicTo.c_str(), val.c_str());
+    HestiaCore::publishToMQTT(_topicTo, val, _logWrites);
+  }
 
 

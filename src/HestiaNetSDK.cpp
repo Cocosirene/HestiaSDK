@@ -441,7 +441,8 @@ void startMessageReceived() {
  *    • Messages are forwarded to HestiaCore’s dispatch layer.
  *****************************************************************************************/
 void messageReceived(String &topic, String &payload) {
-
+  Serial.printf("[MQTT HestiaNet] %s <- %s\n", topic.c_str(), payload.c_str());
+  Serial.flush();
   HestiaCore::onMessageReceived(topic, payload);
   // Serial.println("HAIotBridge::messageReceived [flush] " + topic + " - " + payload);
 }
